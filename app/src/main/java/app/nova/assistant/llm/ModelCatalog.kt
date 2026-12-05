@@ -108,7 +108,7 @@ object ModelDownloads {
             .setDestinationInExternalFilesDir(ctx, "models", fileName)
             .setAllowedOverMetered(true)
             .setAllowedOverRoaming(false)
-        if (!hfToken.isNullOrBlank() && url.contains("huggingface.co")) {
+        if (!hfToken.isNullOrBlank() && Uri.parse(url).host.orEmpty().let { it == "huggingface.co" || it.endsWith(".huggingface.co") }) {
             req.addRequestHeader("Authorization", "Bearer ${hfToken.trim()}")
         }
         val id = dm.enqueue(req)

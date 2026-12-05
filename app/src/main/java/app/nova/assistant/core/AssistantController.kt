@@ -183,25 +183,10 @@ class AssistantController(private val app: NovaApp) {
         }
     }
 
+    /** The popup's Send/Cancel buttons: same path as answering by voice, so queued "…and Y" parts run too. */
     fun confirm(yes: Boolean) {
-        val p = conv.pending ?: return
-        conv.pending = null
-        update { copy(pending = null) }
-        cancelDismiss()
-        if (!yes) {
-            deliver("(cancel)", AgentResult("Okay, cancelled."))
-            return
-        }
-        update { copy(phase = Phase.THINKING, status = "Working…") }
-        val c = conv
-        agentJob?.cancel()
-        agentJob = scope.launch {
-            val o = try { p.action() } catch (e: CancellationException) { throw e } catch (e: Throwable) {
-                ToolOutcome.fail("That didn't work: ${e.message}")
-            }
-            c.carryOver += "[The user confirmed: ${p.question} → ${o.message}]"
-            if (c === conv) deliver("(confirmed)", AgentResult(o.message, error = !o.success, dismiss = o.dismiss, quiet = o.quiet))
-        }
+        if (conv.pending == null) return
+        submit(if (yes) "yes" else "no", voice = false)
     }
 
     /** Closes the popup and stops every sound Nova makes (voice, listening, earcons hold, audio focus). */

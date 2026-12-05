@@ -62,14 +62,14 @@ object TextParse {
         var t = " " + wordsToDigits(s.lowercase()) + " "
         t = t.replace(Regex("\\b(a )?half an hour\\b|\\bhalf hour\\b"), "30 minutes")
             .replace(Regex("\\b(a )?quarter (of an |an )?hour\\b"), "15 minutes")
-            .replace(Regex("\\b(an?|one) (hours?|minutes?|seconds?|mins?|secs?|hrs?)\\b"), "1 $2")
-            .replace(Regex("(\\d+) and a half (hours?|minutes?|seconds?|mins?|secs?|hrs?)\\b"), "$1.5 $2")
-        val re = Regex("(\\d+(?:\\.\\d+)?)\\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\\b( and a half)?")
+            .replace(Regex("\\b(an?|one) (weeks?|days?|hours?|minutes?|seconds?|mins?|secs?|hrs?)\\b"), "1 $2")
+            .replace(Regex("(\\d+) and a half (days?|hours?|minutes?|seconds?|mins?|secs?|hrs?)\\b"), "$1.5 $2")
+        val re = Regex("(\\d+(?:\\.\\d+)?)\\s*(weeks?|days?|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\\b( and a half)?")
         var total = 0.0
         var found = false
         for (m in re.findAll(t)) {
             val v = m.groupValues[1].toDoubleOrNull() ?: continue
-            val mult = when (m.groupValues[2].first()) { 'h' -> 3600.0; 'm' -> 60.0; else -> 1.0 }
+            val mult = when (m.groupValues[2].first()) { 'w' -> 604_800.0; 'd' -> 86_400.0; 'h' -> 3600.0; 'm' -> 60.0; else -> 1.0 }
             total += v * mult
             if (m.groupValues[3].isNotEmpty()) total += 0.5 * mult
             found = true
@@ -77,7 +77,7 @@ object TextParse {
         return if (found && total >= 1) total.roundToInt() else null
     }
 
-    private val durationUnit = Regex("\\b(hours?|hrs?|minutes?|mins?|seconds?|secs?)\\b")
+    private val durationUnit = Regex("\\b(weeks?|days?|hours?|hrs?|minutes?|mins?|seconds?|secs?)\\b")
 
     private data class Clock(val h: Int, val m: Int, val meridiem: String?)
 
@@ -174,7 +174,6 @@ object TextParse {
                     val today = cal.get(Calendar.DAY_OF_WEEK) - 1
                     var diff = (i - today + 7) % 7
                     if (diff == 0) diff = 7
-                    if (Regex("\\bnext $d\\b").containsMatchIn(t) && diff < 7 && false) diff += 7
                     dayOffset = diff
                 }
             }

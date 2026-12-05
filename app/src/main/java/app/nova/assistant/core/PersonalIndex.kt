@@ -86,9 +86,9 @@ class PersonalIndex(private val app: NovaApp) {
             // updates of the same conversation repeat the same text — keep one
             if (notifs.any { it.app == item.app && it.title == item.title && it.text == item.text }) return false
             notifs.addLast(item)
-            val compact = notifs.size > MAX + 200
             while (notifs.size > MAX) notifs.removeFirst()
-            if (compact) rewrite() else runCatching { file.appendText(item.json() + "\n") }
+            // the file only grows by appends; rewrite it from the trimmed list once it is well past MAX lines' worth
+            if (file.length() > 1_000_000) rewrite() else runCatching { file.appendText(item.json() + "\n") }
         }
         publish()
         return true

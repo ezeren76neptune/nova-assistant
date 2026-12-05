@@ -9,6 +9,8 @@ import app.nova.assistant.core.K
 import app.nova.assistant.core.Pending
 import app.nova.assistant.core.TextNorm
 import app.nova.assistant.core.ToolOutcome
+import app.nova.assistant.tools.Args
+import app.nova.assistant.tools.ToolRegistry
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -121,7 +123,8 @@ class Agent(private val app: NovaApp) {
     }
 
     private suspend fun runPending(p: Pending): ToolOutcome = try {
-        p.action()
+        // confirmed actions (send, unlock, call…) never run for whoever is talking to a locked phone
+        if (app.tools.lockedOut()) ToolOutcome.fail(ToolRegistry.LOCKED_MSG) else p.action()
     } catch (e: CancellationException) {
         throw e
     } catch (t: Throwable) {
@@ -148,7 +151,7 @@ class Agent(private val app: NovaApp) {
                 o.note?.let(ui::info)
                 if (o.preferModel && o.success && o.data != null && s[K.summarizeResults] && app.llm.isConfigured()) {
                     // e.g. "search for X": let the AI explain the results instead of reading a raw snippet
-                    conv.llmMessages += ChatMsg.user(takeCarryOver(conv) + input)
+                    conv.llmMessages += ChatMsg.user(Prompt.clock() + takeCarryOver(conv) + input)
                     conv.llmMessages += ChatMsg.assistant(JSONObject().put("tool", tool.name).put("args", q.args).toString())
                     conv.llmMessages += ChatMsg.user(resultMessage(tool.name, o))
                     ui.status("Thinking…")
@@ -188,18 +191,42 @@ class Agent(private val app: NovaApp) {
         ui.status(if (app.llm.isReady()) "Thinking…" else "Loading model…")
         // personal context (notifications, texts, calendar) found by a fast local search — saves tool round-trips
         // not when the user is answering Nova's own question ("what should the text say?" → "my teeth hurt")
-        val found = if (conv.askedQuestion) emptyList() else app.index.contextFor(input)
+        val found = if (conv.askedQuestion || app.tools.lockedOut()) emptyList() else app.index.contextFor(input)
         if (found.isNotEmpty()) {
             AppLog.d("agent", "context: ${found.size} item(s) from the phone")
             ui.found(found.map { it.line() })
         }
         val first = buildString {
+            append(Prompt.clock())
             append(takeCarryOver(conv))
             if (found.isNotEmpty()) append(app.index.contextBlock(found)).append("\n")
             append(input)
         }
         conv.llmMessages += ChatMsg.user(first)
         return runModel(conv, ui)
+    }
+
+    private fun askAfterReading(tool: String, json: JSONObject): String? {
+        val a = Args(json)
+        return when (tool) {
+            "call", "call_back" -> if (s[K.confirmCalls]) null // the call tool asks by itself
+                else if (tool == "call") "Call ${a.str("contact", "name", "number") ?: "them"}?" else "Call them back?"
+            "tap" -> "Tap “${a.str("text", "label", "target") ?: "that"}”?"
+            "type_text" -> "Type “${a.str("text") ?: "that"}”?"
+            else -> null
+        }
+    }
+
+    /** Drops the oldest turns so the chat fits the model's window (~4 chars a token); a full window fails every turn after it. */
+    private fun trimToFit(conv: Conversation, system: String) {
+        val budget = (s[K.llmContext] - s[K.llmMaxOutput]) * 4 - system.length
+        val m = conv.llmMessages
+        var dropped = 0
+        while (m.size > 1 && m.sumOf { it.text.length } > budget) {
+            m.removeAt(0); dropped++
+            while (m.size > 1 && m[0].role != "user") { m.removeAt(0); dropped++ }
+        }
+        if (dropped > 0) AppLog.d("agent", "dropped $dropped old message(s) to fit the ${s[K.llmContext]}-token window")
     }
 
     private fun takeCarryOver(conv: Conversation): String {
@@ -220,6 +247,7 @@ class Agent(private val app: NovaApp) {
         val system = Prompt.system(app)
         val maxSteps = s[K.maxToolSteps].coerceIn(1, 8)
         for (step in startStep until maxSteps.coerceAtLeast(startStep + 1)) {
+            trimToFit(conv, system)
             val raw = try {
                 app.llm.generate(conv.id, system, conv.llmMessages.toList()) { partial ->
                     ui.streaming(Prompt.previewSay(partial))
@@ -245,6 +273,16 @@ class Agent(private val app: NovaApp) {
                     if (tool == null || !app.tools.isEnabled(tool)) {
                         conv.llmMessages += ChatMsg.user("TOOL_ERROR: there is no enabled tool named \"${p.name}\". Use one from the TOOLS list or reply with {\"say\":...}.")
                         continue
+                    }
+                    // after the model has read outside text (texts, notifications, web pages), that text could be
+                    // steering it: calls and screen taps then need the user's yes
+                    val readOutside = step > 0 || conv.llmMessages.any { it.role == "user" && it.text.contains("TOOL_RESULT") } ||
+                        conv.llmMessages.lastOrNull { it.role == "user" }?.text?.contains("found on the user's phone") == true
+                    askAfterReading(tool.name, p.args)?.takeIf { readOutside }?.let { q ->
+                        val args = p.args
+                        val pending = Pending(q, "Yes") { app.tools.run(tool.name, args) }
+                        conv.carryOver += "[${tool.name} is waiting for the user to confirm: $q]"
+                        return AgentResult(q, pending = pending, expectReply = true)
                     }
                     ui.status(if (s[K.showToolCalls]) "${tool.status} (${tool.name})" else tool.status)
                     conv.lastTool = tool.name
@@ -281,19 +319,29 @@ class Agent(private val app: NovaApp) {
         return AgentResult("Done.")
     }
 
-    private fun yesNo(input: String): Boolean? {
-        val t = TextNorm.basic(input)
-        if (Regex("^(yes|yeah|yep|yup|ya|sure|ok|okay|confirm|confirmed|do it|go ahead|send( it)?|call( them| him| her)?|correct|right|please do|yes please|absolutely|of course|sounds good|reply|post it)\\b").containsMatchIn(t)) return true
-        if (Regex("^(no|nope|nah|cancel|stop|don't|do not|never ?mind|wait|abort)\\b").containsMatchIn(t)) return false
-        return null
+    companion object {
+        private val NO = Regex("\\b(no|nope|nah|cancel|stop|don'?t|do not|never ?mind|wait|abort|hold on)\\b")
+        private val YES = Regex("^(yes|yeah|yep|yup|ya|sure|ok|okay|confirm|confirmed|do it|go ahead|send( it)?|call( them| him| her)?|correct|right|please do|yes please|absolutely|of course|sounds good|reply|post it)\\b")
+
+        /** A "no" word anywhere wins ("okay wait, don't send it"); otherwise a yes at the start. */
+        internal fun yesNo(input: String): Boolean? {
+            val t = TextNorm.basic(input)
+            if (NO.containsMatchIn(t)) return false
+            if (YES.containsMatchIn(t)) return true
+            return null
+        }
     }
 }
 
 object Prompt {
+    /** "[3:42 PM] " — the time goes in each user message instead of the system prompt (see [system]). */
+    fun clock(): String = "[" + SimpleDateFormat("h:mm a", Locale.US).format(Date()) + "] "
+
     fun system(app: NovaApp): String {
         val s = app.settings
         val now = Date()
-        val date = SimpleDateFormat("EEEE, MMMM d, yyyy 'at' h:mm a", Locale.US).format(now)
+        // date only: a prompt that changes every minute makes the model re-read the whole chat (no cache reuse)
+        val date = SimpleDateFormat("EEEE, MMMM d, yyyy", Locale.US).format(now)
         val tools = app.tools.enabled().joinToString("\n") { t ->
             "${t.name}(${t.params}) - ${t.description}"
         }
@@ -302,7 +350,7 @@ object Prompt {
             append("You are ${s[K.assistantName]}, a voice assistant running on the user's Android phone. ")
             append("Personality: ${s[K.personality]}.\n")
             s[K.userName].takeIf { it.isNotBlank() }?.let { append("The user's name is $it.\n") }
-            append("Now: $date (${TimeZone.getDefault().id}).\n\n")
+            append("Today: $date (${TimeZone.getDefault().id}). Each user message starts with the current time.\n\n")
             append(
                 """
                 Reply with exactly ONE JSON object and nothing else:

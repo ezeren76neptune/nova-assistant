@@ -373,7 +373,7 @@ object Reminders {
         }
     }
 
-    /** Re-arm after boot / app update: future ones re-scheduled, recently missed ones fire now. */
+    /** Re-arm after boot / app update: future ones re-scheduled, missed reminders (and timers under 15 min late) fire now. */
     @Synchronized
     fun rescheduleAll(ctx: Context) {
         val now = System.currentTimeMillis()
@@ -382,8 +382,9 @@ object Reminders {
         for (r in all) {
             when {
                 r.at > now -> { keep += r; schedule(ctx, r) }
-                now - r.at < 15 * 60_000L -> postNotification(ctx, r, missed = true)
-                else -> AppLog.d("reminders", "dropping stale #${r.id} '${r.text}'")
+                // a reminder is never dropped silently; a timer that ended long ago no longer matters
+                r.kind != "timer" || now - r.at < 15 * 60_000L -> postNotification(ctx, r, missed = true)
+                else -> AppLog.d("reminders", "dropping stale timer #${r.id}")
             }
         }
         save(ctx, keep)

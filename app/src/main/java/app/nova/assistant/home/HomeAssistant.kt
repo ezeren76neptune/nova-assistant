@@ -105,17 +105,32 @@ class HomeAssistant(private val app: NovaApp) {
         try {
             val r = rawAt(base, method, path, body, form, auth)
             if (host != null && !host.first().isDigit()) withContext(Dispatchers.IO) {
-                runCatching { java.net.InetAddress.getByName(host).hostAddress }.getOrNull()
-                    ?.takeIf { it != s[K.haLastIp] }?.let { s[K.haLastIp] = it }
+                runCatching { java.net.InetAddress.getByName(host).hostAddress }.getOrNull()?.let { ip ->
+                    val net = netKey()
+                    if (ip != s[K.haLastIp]) s[K.haLastIp] = ip
+                    if (net != s[K.haLastNet]) s[K.haLastNet] = net
+                }
             }
             return r
         } catch (e: java.net.UnknownHostException) {
             val ip = s[K.haLastIp]
             if (ip.isBlank() || host == null || !base.startsWith("http://")) throw e
+            // only on the network the address was seen on: elsewhere that IP is a stranger's device,
+            // and the request carries the token in plain http
+            val net = netKey()
+            if (net.isEmpty() || net != s[K.haLastNet]) throw e
             AppLog.d("ha", "can't resolve $host on this network — trying its last address $ip")
             return rawAt(base.replaceFirst("://$host", "://$ip"), method, path, body, form, auth)
         }
     }
+
+    /** Identifies the current network by its default gateway and DNS servers (no location permission needed). */
+    private fun netKey(): String = runCatching {
+        val cm = app.getSystemService(android.net.ConnectivityManager::class.java)
+        val lp = cm.getLinkProperties(cm.activeNetwork) ?: return ""
+        (lp.routes.filter { it.isDefaultRoute }.mapNotNull { it.gateway?.hostAddress } + lp.dnsServers.mapNotNull { it.hostAddress })
+            .sorted().joinToString(",")
+    }.getOrDefault("")
 
     private suspend fun rawAt(base: String, method: String, path: String, body: String?, form: Boolean, auth: String?): Pair<Int, String> =
         withContext(Dispatchers.IO) {

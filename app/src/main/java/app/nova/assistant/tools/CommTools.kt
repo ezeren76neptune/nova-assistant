@@ -17,7 +17,9 @@ import androidx.core.content.ContextCompat
 import app.nova.assistant.agent.Fmt
 import app.nova.assistant.app
 import app.nova.assistant.core.AppLog
+import app.nova.assistant.R
 import app.nova.assistant.core.K
+import app.nova.assistant.service.Notifications
 import app.nova.assistant.core.Pending
 import app.nova.assistant.core.TextNorm
 import app.nova.assistant.core.ToolOutcome
@@ -303,6 +305,37 @@ object CommTools {
         return deliverSms(r, msg)
     }
 
+    private const val ACTION_SMS_SENT = "app.nova.assistant.SMS_SENT"
+    @Volatile private var smsReceiver: android.content.BroadcastReceiver? = null
+
+    /** Result of one SMS part: posts "Text to X wasn't sent" when the radio fails (no signal, airplane mode…). */
+    private fun ToolContext.smsSentIntent(name: String): android.app.PendingIntent {
+        if (smsReceiver == null) synchronized(this@CommTools) {
+            if (smsReceiver == null) smsReceiver = object : android.content.BroadcastReceiver() {
+                override fun onReceive(c: android.content.Context, i: Intent) {
+                    if (resultCode == android.app.Activity.RESULT_OK) return
+                    val who = i.getStringExtra("name") ?: "your contact"
+                    AppLog.d("comm", "SMS to $who failed (result $resultCode)")
+                    val n = androidx.core.app.NotificationCompat.Builder(c, Notifications.CH_GENERAL)
+                        .setSmallIcon(R.drawable.ic_stat_nova)
+                        .setContentTitle("Text to $who wasn't sent")
+                        .setContentText("Check your signal and try again.")
+                        .setAutoCancel(true).build()
+                    runCatching { c.getSystemService(android.app.NotificationManager::class.java).notify(who.hashCode(), n) }
+                }
+            }.also {
+                androidx.core.content.ContextCompat.registerReceiver(
+                    app, it, android.content.IntentFilter(ACTION_SMS_SENT), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+                )
+            }
+        }
+        val i = Intent(ACTION_SMS_SENT).setPackage(app.packageName).putExtra("name", name)
+        return android.app.PendingIntent.getBroadcast(
+            app, (System.nanoTime() and 0x7fffffff).toInt(), i,
+            android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_ONE_SHOT,
+        )
+    }
+
     private fun ToolContext.deliverSms(r: ContactResult.Found, msg: String): ToolOutcome {
         val wantDirect = settings[K.smsMethod] == "direct"
         if (wantDirect && has(Manifest.permission.SEND_SMS)) {
@@ -311,9 +344,11 @@ object CommTools {
                 val sms = if (Build.VERSION.SDK_INT >= 31) ctx.getSystemService(SmsManager::class.java) else SmsManager.getDefault()
                 if (sms != null) {
                     val parts = sms.divideMessage(msg)
-                    sms.sendMultipartTextMessage(r.number, null, parts, null, null)
-                    AppLog.d("comm", "SMS sent to ${r.name} (${parts.size} part(s))")
-                    return ok("Sent to ${firstName(r.name)}.")
+                    val sent = ArrayList(parts.map { smsSentIntent(r.name) })
+                    sms.sendMultipartTextMessage(r.number, null, parts, sent, null)
+                    AppLog.d("comm", "SMS handed to the radio for ${r.name} (${parts.size} part(s))")
+                    // the radio reports later; a failure posts a notification (see smsSentIntent)
+                    return ok("Sending to ${firstName(r.name)}.")
                 }
             } catch (t: Throwable) {
                 AppLog.d("comm", "direct SMS failed, opening app", t)
