@@ -49,6 +49,7 @@ object K {
     val pauseBatteryBelow = IntPref("pause_battery_below", 0)
     val pauseDuringCalls = BoolPref("pause_during_calls", true)
     val holdWakeLock = BoolPref("hold_wake_lock", true)
+    val voiceGate = BoolPref("voice_gate", true)          // skip decoding quiet audio (main battery saver)
     val notifMinimized = BoolPref("notif_minimized", false)
 
     // Speech input
@@ -126,6 +127,7 @@ object K {
     // Home Assistant
     val haUrl = StrPref("ha_url", "")
     val haLastIp = StrPref("ha_last_ip", "")            // address the HA host name last resolved to (DNS fallback)
+    val haLastNet = StrPref("ha_last_net", "")          // gateway + DNS of the network haLastIp was seen on
     val haToken = StrPref("ha_token", "")                  // optional long-lived access token
     val haRefreshToken = StrPref("ha_refresh_token", "")   // from in-app sign-in
     val haAccessToken = StrPref("ha_access_token", "")

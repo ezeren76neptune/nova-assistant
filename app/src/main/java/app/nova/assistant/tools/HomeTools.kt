@@ -168,6 +168,21 @@ object HomeTools {
         }
     }
 
+    private val sensitiveWords = Regex("\\b(unlock|open|disarm|garage|gate)\\b", RegexOption.IGNORE_CASE)
+
+    /** Home Assistant's own Assist, with the same "ask first" rule as [control] for unlocking/opening/disarming. */
+    private suspend fun ToolContext.viaAssist(text: String, notFound: String): ToolOutcome {
+        val run: suspend () -> ToolOutcome = run@{
+            val said = runCatching { app.home.assist(text) }.getOrElse { return@run fail("Couldn't reach Home Assistant: ${it.message}") }
+            if (said != null) ok(said) else fail(notFound)
+        }
+        if (settings[K.haConfirmSecurity] && sensitiveWords.containsMatchIn(text)) {
+            val q = "Ask Home Assistant to $text?"
+            return ToolOutcome(q, confirm = Pending(q, "Do it", run))
+        }
+        return run()
+    }
+
     private suspend fun ToolContext.control(e: HaEntity, action: String, value: String?): ToolOutcome {
         val ha = app.home
         val (service, data) = serviceFor(e, action, value)
@@ -212,12 +227,13 @@ object HomeTools {
             val name = a.str("device", "entity", "entity_id", "name", "target") ?: return@Tool fail("Which device?")
             val value = a.str("value", "level", "brightness", "temperature", "position", "percent", "option")
             val action = normAction(a.str("action", "command", "service", "state"), value)
+            if (action in setOf("unlock", "open", "disarm") && app.tools.lockedOut()) return@Tool fail(ToolRegistry.LOCKED_MSG)
             val m = resolve(name, action)
             if (m == null || m.second < 0.55f) {
                 // not one of ours — let Home Assistant's own Assist try ("turn off the living room lights")
                 if (settings[K.haAssistFallback]) {
-                    val said = runCatching { ha.assist("${if (action == "on") "turn on" else if (action == "off") "turn off" else action} $name") }.getOrNull()
-                    if (said != null) return@Tool ok(said)
+                    return@Tool viaAssist("${if (action == "on") "turn on" else if (action == "off") "turn off" else action} $name",
+                        notFound = "I couldn't find a device called $name in Home Assistant.")
                 }
                 return@Tool fail("I couldn't find a device called $name in Home Assistant.")
             }
@@ -260,8 +276,7 @@ object HomeTools {
         ) { a ->
             val ha = ha() ?: return@Tool notConnected()
             val text = a.str("text", "query", "request", "command") ?: return@Tool fail("What should I ask Home Assistant?")
-            val said = runCatching { ha.assist(text) }.getOrElse { return@Tool fail("Couldn't reach Home Assistant: ${it.message}") }
-            ok(said ?: "Home Assistant didn't answer.")
+            viaAssist(text, notFound = "Home Assistant didn't answer.")
         },
     )
 }

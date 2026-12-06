@@ -131,9 +131,14 @@ class ToolRegistry(private val app: NovaApp) {
 
     fun enabled(): List<Tool> = all.filter(::isEnabled).filter { it.category != "Home" || app.home.isConfigured() }
 
+    /** Phone is locked with a PIN/pattern and no Voice ID: whoever is talking may not be the owner. */
+    fun lockedOut(): Boolean =
+        !app.voiceId.isActive() && app.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == true
+
     suspend fun run(name: String, args: JSONObject): ToolOutcome {
         val tool = get(name) ?: return ToolOutcome.fail("Unknown tool $name")
         if (!isEnabled(tool)) return ToolOutcome.fail("The ${tool.name} action is turned off in settings.")
+        if (tool.name in PRIVATE && lockedOut()) return ToolOutcome.fail(LOCKED_MSG)
         AppLog.d("tool", "run ${tool.name} $args")
         return try {
             ToolContext(app).let { c -> tool.block(c, Args(args)) }
@@ -146,6 +151,16 @@ class ToolRegistry(private val app: NovaApp) {
             AppLog.d("tool", "${tool.name} failed", t)
             ToolOutcome.fail("That didn't work: ${t.message ?: t.javaClass.simpleName}")
         }.also { AppLog.d("tool", "${tool.name} -> ${it.message.take(200)}") }
+    }
+    companion object {
+        const val LOCKED_MSG = "Unlock your phone first, then ask me again."
+        /** Tools that read private data or act as the owner: refused on a locked phone (see [lockedOut]). */
+        val PRIVATE = setOf(
+            "read_notifications", "reply_notification", "clear_notifications", "read_screen", "tap", "type_text", "scroll",
+            "forget", "list_memories", "list_notes", "call", "call_back", "send_text", "send_app_message", "read_texts",
+            "recent_calls", "compose_email", "find_contact", "where_am_i", "open_app", "open_url", "copy_to_clipboard",
+            "calendar_events", "add_calendar_event", "search_phone", "system_action", "home_assist", "open_settings",
+        )
     }
 }
 
@@ -161,4 +176,5 @@ object ControlTools {
             ToolOutcome("", dismiss = true)
         },
     )
+
 }

@@ -419,6 +419,7 @@ fun BackgroundScreen() {
         )
         SwitchPref("Pause during phone calls", K.pauseDuringCalls)
         SwitchPref("Keep the CPU awake while listening", K.holdWakeLock, "More reliable with the screen off; uses a bit more battery.")
+        SwitchPref("Only decode when there's sound", K.voiceGate, "Skips speech recognition while the room is quiet, which saves most of the battery. Turn off if the wake word gets missed.")
         SwitchPref("Minimize the persistent notification", K.notifMinimized, "Moves it to the silent section without a status-bar icon.")
 
         PrefSection("Keep Nova alive")
