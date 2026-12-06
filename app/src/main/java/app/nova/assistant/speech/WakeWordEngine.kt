@@ -165,8 +165,26 @@ class WakeWordEngine(private val app: NovaApp) {
                 if (peak == 0) { if (++silentChunks == 40) { silentInput.value = true; AppLog.d("wake", "microphone delivers silence (blocked by system or another app?)") } }
                 else { if (silentChunks >= 40) silentInput.value = false; silentChunks = 0 }
 
-                val isFinal = rec.acceptWaveForm(buf, n)
                 val free = app.settings[K.wakeMode] == "free"
+                if (app.settings[K.voiceGate]) {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val rms = sqrt(sum / n)
+                    if (!gate.update(rms, now)) {
+                        if (gateWasOpen) { gateWasOpen = false; rec.reset(); partialStreak = ""; streakCount = 0 }
+                        continue
+                    }
+                    if (gate.opened) {
+                        gateWasOpen = true
+                        if (now - gateLoggedAt > 60_000) {
+                            gateLoggedAt = now
+                            AppLog.d("wake", "gate opened (rms ${rms.toInt()}, room ${gate.floor.toInt()})")
+                        }
+                        // the start of the word was in the quiet chunks before this one: decode them first
+                        val pre = recentAudio(600)
+                        if (pre.size > n && rec.acceptWaveForm(pre, pre.size - n)) handleFinal(rec.result, free)
+                    }
+                }
+                val isFinal = rec.acceptWaveForm(buf, n)
                 if (isFinal) {
                     partialStreak = ""; streakCount = 0
                     val r = rec.result
@@ -213,6 +231,9 @@ class WakeWordEngine(private val app: NovaApp) {
     }
 
     @Volatile private var partialSuppressUntil = 0L
+    private val gate = VoiceGate()
+    private var gateWasOpen = false
+    private var gateLoggedAt = 0L
     private var confirmRec: Recognizer? = null
 
     /**

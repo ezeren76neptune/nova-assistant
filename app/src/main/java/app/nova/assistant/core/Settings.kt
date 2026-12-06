@@ -49,6 +49,7 @@ object K {
     val pauseBatteryBelow = IntPref("pause_battery_below", 0)
     val pauseDuringCalls = BoolPref("pause_during_calls", true)
     val holdWakeLock = BoolPref("hold_wake_lock", true)
+    val voiceGate = BoolPref("voice_gate", true)          // skip decoding quiet audio (main battery saver)
     val notifMinimized = BoolPref("notif_minimized", false)
 
     // Speech input

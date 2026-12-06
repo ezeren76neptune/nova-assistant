@@ -227,6 +227,7 @@ object HomeTools {
             val name = a.str("device", "entity", "entity_id", "name", "target") ?: return@Tool fail("Which device?")
             val value = a.str("value", "level", "brightness", "temperature", "position", "percent", "option")
             val action = normAction(a.str("action", "command", "service", "state"), value)
+            if (action in setOf("unlock", "open", "disarm") && app.tools.lockedOut()) return@Tool fail(ToolRegistry.LOCKED_MSG)
             val m = resolve(name, action)
             if (m == null || m.second < 0.55f) {
                 // not one of ours — let Home Assistant's own Assist try ("turn off the living room lights")
